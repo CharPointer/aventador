@@ -1,0 +1,9 @@
+numpy>=1.26
+scipy>=1.13
+soundfile>=0.12
+matplotlib>=3.8
+opencv-python>=4.9
+torch>=2.2
+yt-dlp>=2025.1
+# Optional: live real-time audio playback via play_realtime.py --live
+# sounddevice>=0.4

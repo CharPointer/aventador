@@ -1,0 +1,192 @@
+{
+  "schema_version": 1,
+  "defaults": {
+    "sample_rate": 48000,
+    "highpass_hz": 28.0,
+    "rpm_min": 650,
+    "rpm_max": 9000,
+    "padding_sec": 0.0
+  },
+  "sources": [
+    {
+      "id": "YppGvdSV7Hg",
+      "url": "https://www.youtube.com/watch?v=YppGvdSV7Hg",
+      "enabled": true,
+      "mic": "cabin_exhaust_mix",
+      "spec": "aventador_s_stock",
+      "tach": true,
+      "notes": "AutoTopNL Aventador S 0-336km/h full-screen locked-off Corsa cluster",
+      "segments": [
+        {
+          "id": "full",
+          "start": "00:05",
+          "end": "02:50",
+          "tags": ["autobahn", "tach_fullscreen", "corsa"],
+          "notes": "Full acceleration & onboard run"
+        }
+      ]
+    },
+    {
+      "id": "JSg6Rttm5Cw",
+      "url": "https://www.youtube.com/watch?v=JSg6Rttm5Cw",
+      "enabled": true,
+      "mic": "cabin_pov",
+      "spec": "svj_f1_exhaust",
+      "tach": true,
+      "notes": "AutoTopNL Aventador SVJ F1 straight-pipe exhaust with locked-off Sport cluster PiP",
+      "segments": [
+        {
+          "id": "full",
+          "start": "00:15",
+          "end": "08:15",
+          "tags": ["autobahn", "tach_pip", "sport", "f1_exhaust"],
+          "notes": "Full Autobahn drive with F1 exhaust"
+        }
+      ]
+    },
+    {
+      "id": "po10tKRjGAY",
+      "url": "https://www.youtube.com/watch?v=po10tKRjGAY",
+      "enabled": true,
+      "mic": "cabin_pov",
+      "spec": "aventador_s_stock",
+      "tach": true,
+      "notes": "AutoTopNL Aventador S 345km/h Autobahn with locked-off Sport cluster PiP (bottom-left)",
+      "segments": [
+        {
+          "id": "full",
+          "start": "00:10",
+          "end": "05:40",
+          "tags": ["autobahn", "tach_pip", "sport"],
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "id": "odly5F8jgTw",
+      "url": "https://www.youtube.com/watch?v=odly5F8jgTw",
+      "enabled": true,
+      "mic": "cabin_pov",
+      "spec": "svj_stock",
+      "tach": true,
+      "notes": "AutoTopNL Aventador SVJ 344km/h Autobahn with locked-off Corsa cluster PiP (bottom-right)",
+      "segments": [
+        {
+          "id": "full",
+          "start": "00:10",
+          "end": "03:20",
+          "tags": ["autobahn", "tach_pip", "corsa"],
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "id": "_1H6oDr3tig",
+      "url": "https://www.youtube.com/watch?v=_1H6oDr3tig",
+      "enabled": false,
+      "mic": "cabin_pov",
+      "spec": "svj_stock",
+      "tach": true,
+      "notes": "Translucent ~30% overlay bleeds background hands/dash into needle tracker. Disabled.",
+      "segments": [
+        {
+          "id": "full",
+          "start": "00:10",
+          "end": "03:10",
+          "tags": ["autobahn", "tach_pip", "corsa"],
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "id": "uALFpyu_XtY",
+      "url": "https://www.youtube.com/watch?v=uALFpyu_XtY",
+      "enabled": true,
+      "mic": "cabin_pov",
+      "spec": "aventador_s_stock",
+      "tach": true,
+      "notes": "AutoTopNL Aventador S 336km/h Autobahn with bright Corsa cluster PiP (bottom-right)",
+      "segments": [
+        {
+          "id": "full",
+          "start": "00:05",
+          "end": "01:40",
+          "tags": ["autobahn", "tach_pip", "corsa"],
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "id": "42YbTTK7ESc",
+      "url": "https://www.youtube.com/watch?v=42YbTTK7ESc",
+      "enabled": true,
+      "mic": "cabin_exhaust_mix",
+      "spec": "svj_stock",
+      "tach": true,
+      "notes": "AutoTopNL Aventador SVJ 0-344km/h full-screen opaque Corsa cluster",
+      "segments": [
+        {
+          "id": "full",
+          "start": "00:05",
+          "end": "04:00",
+          "tags": ["autobahn", "tach_fullscreen", "corsa"],
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "id": "ysgPOwGicDg",
+      "url": "https://www.youtube.com/watch?v=ysgPOwGicDg",
+      "enabled": true,
+      "mic": "cabin_pov",
+      "spec": "aventador_s_stock",
+      "tach": true,
+      "notes": "AutoTopNL Aventador S 345km/h Autobahn with opaque Corsa cluster PiP (bottom-right)",
+      "segments": [
+        {
+          "id": "full",
+          "start": "00:10",
+          "end": "07:55",
+          "tags": ["autobahn", "tach_pip", "corsa"],
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "id": "MG9TbhzmkLo",
+      "url": "https://www.youtube.com/watch?v=MG9TbhzmkLo",
+      "enabled": true,
+      "mic": "cabin_pov",
+      "spec": "sv_stock",
+      "tach": true,
+      "notes": "sport auto Aventador LP 750-4 SV 0-300km/h full-screen yellow cluster",
+      "segments": [
+        {
+          "id": "full",
+          "start": "00:02",
+          "end": "01:13",
+          "tags": ["autobahn", "tach_fullscreen", "sv_yellow"],
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "id": "jfIeSBvvKzI",
+      "url": "https://www.youtube.com/watch?v=jfIeSBvvKzI",
+      "enabled": true,
+      "mic": "cabin_pov",
+      "spec": "lp700_stock",
+      "tach": true,
+      "notes": "AutoTopNL Aventador LP700-4 6.5 V12 Autobahn Drive with opaque circular white-needle tach",
+      "segments": [
+        {
+          "id": "full",
+          "start": "00:15",
+          "end": "15:40",
+          "tags": ["autobahn", "tach_pip", "lp700_circle"],
+          "notes": ""
+        }
+      ]
+    }
+  ]
+}

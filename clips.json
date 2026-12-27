@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "defaults": {
+    "sample_rate": 48000,
+    "highpass_hz": 28.0,
+    "rpm_min": 650,
+    "rpm_max": 9000,
+    "padding_sec": 0.0
+  },
+  "sources": [
+    {
+      "id": "KgOA6axfxM8",
+      "url": "https://www.youtube.com/watch?v=KgOA6axfxM8",
+      "enabled": true,
+      "mic": "dyno_exterior",
+      "spec": "unknown",
+      "tach": false,
+      "notes": "Dyno from the outside",
+      "segments": [
+        {
+          "id": "seg01",
+          "start": "01:05",
+          "end": "02:05",
+          "tags": ["dyno"],
+          "notes": ""
+        },
+        {
+          "id": "seg02",
+          "start": "02:18",
+          "end": "03:06",
+          "tags": ["dyno"],
+          "notes": ""
+        },
+        {
+          "id": "seg03",
+          "start": "04:08",
+          "end": "04:26",
+          "tags": ["dyno"],
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "id": "WiaJueTEsIQ",
+      "url": "https://www.youtube.com/watch?v=WiaJueTEsIQ",
+      "enabled": false,
+      "mic": "mixed",
+      "spec": "unknown",
+      "tach": false,
+      "notes": "Dyno from both cabin and outside, switching constantly. Disabled for now.",
+      "segments": [
+        {
+          "id": "seg01",
+          "start": "01:40",
+          "end": "04:30",
+          "tags": ["dyno", "camera_cuts"],
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "id": "4Ms5dI4bfq4",
+      "url": "https://www.youtube.com/watch?v=4Ms5dI4bfq4",
+      "enabled": false,
+      "mic": "unknown",
+      "spec": "unknown",
+      "tach": false,
+      "notes": "Reference timestamp 03:05 (185s). Disabled for now.",
+      "segments": []
+    }
+  ]
+}
