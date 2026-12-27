@@ -140,6 +140,8 @@ def _evaluate_val(
     val_clips: list[dict[str, Any]],
     device: torch.device,
     chunk_frames: int = 200,
+    noise_scale: float = 1.0,
+    shaper_scale: float = 1.0,
 ) -> float:
     model.eval()
     losses: list[float] = []
@@ -156,7 +158,7 @@ def _evaluate_val(
             cid = torch.tensor([vc["car_id"]], dtype=torch.long, device=device)
             tgt = torch.from_numpy(vc["audio"][s0:s1]).unsqueeze(0).to(device)
             mask = torch.from_numpy(np.repeat(u[f0:f1].astype(np.float32), HOP_LENGTH)).unsqueeze(0).to(device)
-            pred = model(rpm, load, drpm, cid)
+            pred = model(rpm, load, drpm, cid, noise_scale=noise_scale, shaper_scale=shaper_scale)
             losses.append(float(criterion(pred, tgt, mask).item()))
     return float(np.mean(losses)) if losses else 0.0
 
@@ -296,9 +298,26 @@ def train(
     history: list[dict[str, Any]] = []
 
     t0 = time.perf_counter()
+    # 3-stage warmup schedule (scales smoothly with total epochs):
+    #   Stage 1 (0..20% epochs): Pure V12 harmonics + exhaust FIR (zero noise, zero shaper)
+    #   Stage 2 (20..40% epochs): Ramp filtered noise 0 -> 1
+    #   Stage 3 (40..100% epochs): Ramp causal neural waveshaper 0 -> 1
+    e_noise_start = max(1, int(round(epochs * 0.20))) if epochs >= 5 else 0
+    e_noise_full = max(e_noise_start + 1, int(round(epochs * 0.40))) if epochs >= 5 else 1
+    e_shaper_start = e_noise_full if epochs >= 5 else 0
+    e_shaper_full = max(e_shaper_start + 1, int(round(epochs * 0.55))) if epochs >= 5 else 1
+
     for ep in range(1, epochs + 1):
+        if epochs < 5:
+            noise_scale, shaper_scale = 1.0, 1.0
+        else:
+            noise_scale = float(np.clip((ep - e_noise_start) / max(1, e_noise_full - e_noise_start), 0.0, 1.0))
+            shaper_scale = float(np.clip((ep - e_shaper_start) / max(1, e_shaper_full - e_shaper_start), 0.0, 1.0))
+
         model.train()
         tr_loss = 0.0
+        h_rms_acc = 0.0
+        n_rms_acc = 0.0
         n_b = 0
         for batch in loader:
             rpm = batch["rpm"].to(device)
@@ -309,13 +328,23 @@ def train(
             # Upsample frame usable mask (B, T) -> sample mask (B, N)
             mask = batch["usable"].to(device).repeat_interleave(HOP_LENGTH, dim=1)
 
-            out = model(rpm, load, drpm, cid, return_components=True)
+            out = model(
+                rpm,
+                load,
+                drpm,
+                cid,
+                return_components=True,
+                noise_scale=noise_scale,
+                shaper_scale=shaper_scale,
+            )
             loss_final = criterion(out["audio"], tgt, mask)
-            # Auxiliary core loss keeps DDSP harmonic+noise bank cleanly locked to true V12 harmonics
-            loss_core = criterion(out["ddsp"], tgt, mask)
+            # Auxiliary harmonic-only loss keeps oscillators locked to the V12 spectrum at all times!
+            loss_harm = criterion(out["harm"], tgt, mask)
+            # Mild noise sparsity keeps filtered noise subtle (airflow/intake fizz, never wind!)
+            noise_reg = 0.20 * torch.mean(out["noise_mags"]) if noise_scale > 0.0 else 0.0
             # Small regularization on exhaust IR tail so it stays crisp and non-ringy
             ir_reg = 1e-3 * torch.mean(model.exhaust_ir[:, 1:] ** 2)
-            loss = loss_final + 0.15 * loss_core + ir_reg
+            loss = loss_final + 0.25 * loss_harm + noise_reg + ir_reg
 
             opt.zero_grad()
             loss.backward()
@@ -323,18 +352,43 @@ def train(
             opt.step()
 
             tr_loss += float(loss_final.item())
+            h_rms_acc += float(torch.sqrt(torch.mean(out["harm"].detach() ** 2)).item())
+            n_rms_acc += float(torch.sqrt(torch.mean(out["noise"].detach() ** 2)).item())
             n_b += 1
 
         sched.step()
         tr_loss /= max(1, n_b)
+        h_rms_avg = h_rms_acc / max(1, n_b)
+        n_rms_avg = n_rms_acc / max(1, n_b)
 
         do_val = (ep == 1) or (ep % 5 == 0) or (ep == epochs)
         if do_val and val_clips:
-            val_loss = _evaluate_val(model, criterion, val_clips, device, chunk_frames=chunk_frames)
+            val_loss = _evaluate_val(
+                model,
+                criterion,
+                val_clips,
+                device,
+                chunk_frames=chunk_frames,
+                noise_scale=noise_scale,
+                shaper_scale=shaper_scale,
+            )
             elapsed = time.perf_counter() - t0
-            print(f"Epoch {ep:03d}/{epochs} ({elapsed:5.0f}s) | train_mrstft={tr_loss:.4f} | val_mrstft={val_loss:.4f}")
-            history.append({"epoch": ep, "train_mrstft": tr_loss, "val_mrstft": val_loss})
-            if val_loss < best_val:
+            print(
+                f"Epoch {ep:03d}/{epochs} ({elapsed:5.0f}s) | n={noise_scale:.2f} s={shaper_scale:.2f} | "
+                f"train={tr_loss:.4f} | val={val_loss:.4f} | harm_rms={h_rms_avg:.4f} noise_rms={n_rms_avg:.4f}"
+            )
+            history.append(
+                {
+                    "epoch": ep,
+                    "train_mrstft": tr_loss,
+                    "val_mrstft": val_loss,
+                    "harm_rms": h_rms_avg,
+                    "noise_rms": n_rms_avg,
+                }
+            )
+            # Allow checkpoint saving once full model is active (or on final epoch / tiny smoke tests)
+            can_save = (shaper_scale >= 0.99) or (ep == epochs) or (epochs < 5)
+            if can_save and val_loss < best_val:
                 best_val = val_loss
                 torch.save(
                     {
@@ -353,7 +407,10 @@ def train(
                 )
         else:
             elapsed = time.perf_counter() - t0
-            print(f"Epoch {ep:03d}/{epochs} ({elapsed:5.0f}s) | train_mrstft={tr_loss:.4f}")
+            print(
+                f"Epoch {ep:03d}/{epochs} ({elapsed:5.0f}s) | n={noise_scale:.2f} s={shaper_scale:.2f} | "
+                f"train={tr_loss:.4f} | harm_rms={h_rms_avg:.4f} noise_rms={n_rms_avg:.4f}"
+            )
 
     (out_dir / "train_history.json").write_text(json.dumps(history, indent=2), encoding="utf-8")
 

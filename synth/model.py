@@ -180,9 +180,19 @@ class AventadorDDSP(nn.Module):
         self.ctrl_norm = nn.LayerNorm(hidden_dim)
 
         # Synthesizer parameter heads (100 Hz)
-        self.head_harm_gain = nn.Linear(hidden_dim, 1)
-        self.head_harm_dist = nn.Linear(hidden_dim, n_harmonics)
+        # Independent per-harmonic amplitudes initialized with a natural 1/k^1.4 roll-off bias
+        # so upper harmonics start quiet and NEVER drag down the V12 fundamentals on Step 1!
+        self.head_harm_amps = nn.Linear(hidden_dim, n_harmonics)
+        nn.init.zeros_(self.head_harm_amps.weight)
+        k_idx = torch.arange(1, n_harmonics + 1, dtype=torch.float32)
+        init_harm_bias = -2.2 - 1.5 * torch.log(k_idx)
+        with torch.no_grad():
+            self.head_harm_amps.bias.copy_(init_harm_bias)
+
         self.head_noise_mags = nn.Linear(hidden_dim, n_noise_bands)
+        nn.init.zeros_(self.head_noise_mags.weight)
+        nn.init.constant_(self.head_noise_mags.bias, -3.5)
+
         self.head_shaper_cond = nn.Linear(hidden_dim, cond_dim)
 
         # Learnable per-car static harmonic phase offsets (models asymmetric combustion pulse shape!)
@@ -226,14 +236,12 @@ class AventadorDDSP(nn.Module):
         h, next_h = self.gru(h, gru_hidden)
         h = self.ctrl_norm(h)
 
-        # Global harmonic amplitude + normalized per-harmonic distribution
-        total_amp = exp_sigmoid(self.head_harm_gain(h), max_value=1.5)  # (B, T, 1)
-        harm_weights = F.softmax(self.head_harm_dist(h), dim=-1)        # (B, T, H)
-        harm_amps = total_amp * harm_weights                            # (B, T, H)
+        # Independent non-dying per-harmonic amplitudes (softplus -> log-linear headroom, never dead!)
+        harm_amps = 0.35 * F.softplus(self.head_harm_amps(h))                # (B, T, H)
 
-        # Noise band magnitudes (smaller max_value so noise starts quiet and clean)
-        noise_mags = exp_sigmoid(self.head_noise_mags(h) - 2.5, max_value=0.35)  # (B, T, 64)
-        shaper_cond = self.head_shaper_cond(h)                                   # (B, T, C)
+        # Capped broadband noise filter (adds air/intake fizz without hijacking V12 harmonics)
+        noise_mags = 0.08 * torch.sigmoid(self.head_noise_mags(h))           # (B, T, 64)
+        shaper_cond = self.head_shaper_cond(h)                               # (B, T, C)
         return harm_amps, noise_mags, shaper_cond, next_h
 
     def _noise_mags_to_ir(self, noise_mags: torch.Tensor) -> torch.Tensor:
@@ -292,12 +300,15 @@ class AventadorDDSP(nn.Module):
         drpm_dt: torch.Tensor,
         car_id: torch.Tensor,
         return_components: bool = False,
+        noise_scale: float = 1.0,
+        shaper_scale: float = 1.0,
     ) -> torch.Tensor | dict[str, torch.Tensor]:
         """Full batch forward pass for GPU training.
 
         Inputs:
           rpm, load, drpm_dt: (B, T) at 100 Hz
           car_id: (B,) integer variant index in [0..n_cars-1]
+          noise_scale, shaper_scale: staged warmup multipliers in [0, 1]
         Returns:
           audio: (B, T * hop_length) at 48 kHz (or dict if return_components=True)
         """
@@ -334,15 +345,22 @@ class AventadorDDSP(nn.Module):
         phases = phase_base.unsqueeze(1) * self.harm_mults[None, :, None] + phi  # (B, H, N)
         harm_audio = torch.sum(amps_audio * torch.sin(phases), dim=1)  # (B, N)
 
-        # 2. Time-varying filtered broadband noise
-        noise_audio = self._synthesize_filtered_noise_batch(noise_mags)  # (B, N)
+        # 2. Time-varying filtered broadband noise (scaled by warmup schedule)
+        if noise_scale > 0.0:
+            noise_audio = self._synthesize_filtered_noise_batch(noise_mags) * float(noise_scale)
+        else:
+            noise_audio = torch.zeros_like(harm_audio)
         ddsp_audio = harm_audio + noise_audio
 
-        # 3. Audio-rate causal neural waveshaper
-        cond_audio = F.interpolate(
-            shaper_cond.transpose(1, 2), size=n_samples, mode="linear", align_corners=False
-        )  # (B, cond_dim, N)
-        shaped_audio = self.shaper(ddsp_audio, cond_audio)
+        # 3. Audio-rate causal neural waveshaper (scaled by warmup schedule)
+        if shaper_scale > 0.0:
+            cond_audio = F.interpolate(
+                shaper_cond.transpose(1, 2), size=n_samples, mode="linear", align_corners=False
+            )  # (B, cond_dim, N)
+            shaped_full = self.shaper(ddsp_audio, cond_audio)
+            shaped_audio = ddsp_audio + float(shaper_scale) * (shaped_full - ddsp_audio)
+        else:
+            shaped_audio = ddsp_audio
 
         # 4. Per-car causal exhaust resonance FIR
         final_audio = self._apply_exhaust_ir_batch(shaped_audio, car_id)
@@ -354,6 +372,7 @@ class AventadorDDSP(nn.Module):
                 "ddsp": ddsp_audio,
                 "harm": harm_audio,
                 "noise": noise_audio,
+                "noise_mags": noise_mags,
             }
         return final_audio
 

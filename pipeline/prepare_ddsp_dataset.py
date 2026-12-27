@@ -38,6 +38,99 @@ VERIFIED_CLIPS: list[dict[str, Any]] = [
 ]
 
 
+def _finelock_rpm_to_audio(
+    mag: np.ndarray,
+    freqs: np.ndarray,
+    rpm_vis: np.ndarray,
+    rpm_ok: np.ndarray,
+    max_pct: float = 0.08,
+    n_scales: int = 97,
+) -> tuple[np.ndarray, float]:
+    """Snap visual tach RPM to exact sub-Hz audio harmonic peaks strictly within +/-8%.
+
+    Hard-clamped around the visual tach so octave errors are mathematically impossible,
+    while eliminating +/-1-3% dial offsets, 30 fps stairsteps, and TFT lag jitter that
+    otherwise cause DDSP harmonic collapse under MRSTFT loss.
+    """
+    n_frames = rpm_vis.size
+    if n_frames < 5 or not np.any(rpm_ok):
+        return rpm_vis.copy(), 0.0
+
+    # Keep <= 5500 Hz for harmonic comb prominence
+    fk = freqs <= 5500.0
+    f_sub = freqs[fk]
+    df = float(f_sub[1] - f_sub[0])
+    s_db = 20.0 * np.log10(mag[fk, :] + 1e-7)
+    bg_db = uniform_filter1d(s_db, size=25, axis=0)
+    prom = np.clip(s_db - bg_db, 0.0, 32.0).astype(np.float32)
+
+    scales = np.linspace(1.0 - max_pct, 1.0 + max_pct, n_scales, dtype=np.float64)
+    # Gentle prior pulling toward 1.0 during low-SNR/wind moments
+    prior = (-0.35 * ((scales - 1.0) / 0.04) ** 2).astype(np.float32)
+
+    orders = np.array([0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], dtype=np.float64)
+    weights = np.array([0.55, 1.30, 0.45, 1.15, 0.95, 0.80, 0.65, 0.55, 0.45, 0.35], dtype=np.float32)
+
+    # Vectorized harmonic comb evaluation (n_scales, n_frames) in small time chunks for low RAM
+    scores = np.zeros((n_scales, n_frames), dtype=np.float32)
+    f_max_idx = f_sub.size - 1.001
+    chunk_t = 1000
+    for t0 in range(0, n_frames, chunk_t):
+        t1 = min(n_frames, t0 + chunk_t)
+        f6_base = (rpm_vis[t0:t1] / 10.0).astype(np.float64)  # (Tc,)
+        sc_blk = np.broadcast_to(prior[:, None], (n_scales, t1 - t0)).copy()
+        w_tot = np.zeros((n_scales, t1 - t0), dtype=np.float32)
+        for mult, w in zip(orders, weights):
+            target_f = scales[:, None] * (f6_base[None, :] * mult)  # (S, Tc)
+            valid = (target_f >= f_sub[1]) & (target_f <= f_sub[-2])
+            idx_f = np.clip(target_f / df, 0.0, f_max_idx)
+            i0 = np.floor(idx_f).astype(np.int32)
+            frac = (idx_f - i0).astype(np.float32)
+            t_rel = np.arange(t1 - t0, dtype=np.int32)[None, :]
+            v0 = prom[i0, t0 + t_rel]
+            v1 = prom[i0 + 1, t0 + t_rel]
+            val = (v0 * (1.0 - frac) + v1 * frac) * valid.astype(np.float32)
+            sc_blk += w * val
+            w_tot += w * valid.astype(np.float32)
+        scores[:, t0:t1] = sc_blk / np.maximum(w_tot, 1.0)
+
+    # Smooth 1D Viterbi over scale multiplier s(t) so fine-lock tracks seamlessly without jitter
+    idx_s = np.arange(n_scales, dtype=np.int32)
+    dist = np.abs(idx_s[:, None] - idx_s[None, :]).astype(np.float32)
+    # Allow fast adjustment on shifts, prefer smooth scale evolution otherwise
+    trans = np.minimum(0.45 * (dist ** 2), 6.0).astype(np.float32)
+
+    dp = np.zeros((n_scales, n_frames), dtype=np.float32)
+    back = np.zeros((n_scales, n_frames), dtype=np.int32)
+    dp[:, 0] = scores[:, 0]
+    for t in range(1, n_frames):
+        cand = dp[:, t - 1][:, None] - trans
+        best = np.argmax(cand, axis=0)
+        dp[:, t] = scores[:, t] + cand[best, idx_s]
+        back[:, t] = best
+
+    path = np.zeros(n_frames, dtype=np.int32)
+    path[-1] = int(np.argmax(dp[:, -1]))
+    for t in range(n_frames - 2, -1, -1):
+        path[t] = back[path[t + 1], t + 1]
+
+    # Parabolic sub-bin refinement
+    ref_scale = scales[path].copy()
+    step_s = float(scales[1] - scales[0])
+    for t in range(n_frames):
+        k = int(path[t])
+        if 0 < k < n_scales - 1:
+            ym, y0, yp = float(scores[k - 1, t]), float(scores[k, t]), float(scores[k + 1, t])
+            denom = ym - 2.0 * y0 + yp
+            if denom < -1e-5:
+                delta = float(np.clip(0.5 * (ym - yp) / denom, -0.5, 0.5))
+                ref_scale[t] = scales[k] + delta * step_s
+
+    rpm_locked = (rpm_vis.astype(np.float64) * ref_scale).astype(np.float32)
+    med_shift_pct = float(np.median(np.abs(ref_scale[rpm_ok] - 1.0)) * 100.0)
+    return rpm_locked, med_shift_pct
+
+
 def _process_verified_clip(
     clip_dir: Path,
     cfg: dict[str, Any],
@@ -71,14 +164,14 @@ def _process_verified_clip(
     rpm = np.interp(times, gt_t[valid_src], gt_rpm[valid_src]).astype(np.float32)
     rpm_ok = vis & (conf >= float(cfg["min_conf"])) & np.isfinite(rpm) & (rpm >= 550.0) & (rpm <= 8950.0)
 
-    # STFT aligned with 100 Hz control frames (restrict to <= 8 kHz for speed)
+    # High-res STFT aligned with 100 Hz control frames (nfft=8192 -> 5.86 Hz bins for sub-Hz lock!)
     freqs, stft_t, zxx = stft(
         clean_audio,
         fs=sr,
         window="hann",
         nperseg=WIN_LENGTH,
         noverlap=WIN_LENGTH - HOP_LENGTH,
-        nfft=N_FFT,
+        nfft=8192,
         boundary="zeros",
         padded=True,
     )
@@ -88,6 +181,11 @@ def _process_verified_clip(
     mag = np.abs(zxx[f_keep, :]).astype(np.float32)
     power = mag ** 2
     df = float(freqs[1] - freqs[0])
+
+    # Sub-Hz audio harmonic fine-locking strictly within +/-8% of visual tach RPM!
+    rpm_visual = rpm.copy()
+    rpm, med_finelock_pct = _finelock_rpm_to_audio(mag, freqs, rpm_visual, rpm_ok)
+    rpm_ok = rpm_ok & np.isfinite(rpm) & (rpm >= 550.0) & (rpm <= 9100.0)
 
     # Frame RMS
     frames_2d = clean_audio.reshape(n_frames, HOP_LENGTH)
@@ -187,6 +285,7 @@ def _process_verified_clip(
         hop_length=np.array([HOP_LENGTH], dtype=np.int32),
         car_id=np.array([cfg["car_id"]], dtype=np.int32),
         rpm=rpm.astype(np.float32),
+        rpm_visual=rpm_visual.astype(np.float32),
         drpm_dt=drpm_dt.astype(np.float32),
         load=load.astype(np.float32),
         rms_db=rms_cal_db.astype(np.float32),
@@ -215,6 +314,7 @@ def _process_verified_clip(
         "rpm_p05": float(np.percentile(usable_rpms, 5)) if usable_rpms.size else 0.0,
         "rpm_p95": float(np.percentile(usable_rpms, 95)) if usable_rpms.size else 0.0,
         "rpm_max": float(np.max(usable_rpms)) if usable_rpms.size else 0.0,
+        "finelock_med_pct": round(med_finelock_pct, 2),
         "file_mb": round(out_npz.stat().st_size / (1024 * 1024), 2),
         "_rpms": usable_rpms,
         "_loads": usable_loads,
